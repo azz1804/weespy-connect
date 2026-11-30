@@ -37,7 +37,7 @@ Il copie le code dans `/opt/weespy-connect-vps` et prépare `/etc/weespy/account
 
 ## Revenir sur le Mac
 
-Démarre l’application avec `npm start`, ouvre **Réglages**, indique l’accès SSH et clique sur **Enregistrer et charger**. Tu peux ensuite ajouter les IP et les comptes.
+Démarre l’application avec `npm start`, ouvre **Réglages**, indique l’accès SSH et clique sur **Vérifier et enregistrer**. Aux lancements suivants, l’application charge le même accès par clé. Tu peux ensuite ajouter les IP et les comptes.
 
 Le tableau écoute sur `127.0.0.1:49831` sur le Mac. **Ne l’expose pas sur Internet.** L’écran distant écoute sur `127.0.0.1:16081` sur le VPS et passe par un tunnel SSH ouvert à la demande. Aucun port de contrôle Firefox n’est publié.
 
@@ -47,12 +47,18 @@ Le tableau écoute sur `127.0.0.1:49831` sur le Mac. **Ne l’expose pas sur Int
 - `job.mjs` pilote les étapes et sauvegarde les résultats sur le VPS.
 - `browser_bridge.py` pilote Firefox avec Selenium.
 - `gateway.py` fournit le tunnel local vers le proxy attribué ; aucune dépendance à un autre dépôt privé n’est nécessaire.
-- Impit puis Firefox vérifient l’IP de sortie avant la saisie des identifiants.
+- Le contrôle d’IP depuis le tableau et le contrôle préalable au démarrage de Firefox utilisent la même fonction Impit. Firefox vérifie ensuite sa propre sortie réseau. Un service de contrôle indisponible et une IP de sortie différente donnent des diagnostics distincts.
 - Les profils sont séparés par réseau, compte et IP. Firefox s’exécute avec l’UID 1000.
 - Les cookies restent dans le conteneur et le stockage privé du VPS ; seuls les états autorisés sont renvoyés au Mac.
 - Le travail distant a une échéance de 30 minutes. Le Mac pilote la file et doit rester ouvert.
 
 Le lancement d’un compte ne télécharge aucune image et ne bascule jamais sur un navigateur local si le moteur distant manque.
+
+## Catalogue des sessions
+
+Après une sauvegarde réussie, le moteur actualise `/etc/weespy/account-sessions/operator-session-catalog.sqlite3`. Son fichier est en mode `0600`. La table `managed_sessions` contient uniquement le réseau, l’emplacement, l’état au moment de l’indexation, l’heure de capture, le type de vérification et son heure. Les anciennes sessions gérées sont indexées à la première sauvegarde avec cette version. Les services externes conservent leurs propres sources.
+
+Le catalogue est une vue de suivi. Les profils Firefox et les fichiers de session du VPS restent les sources utilisées par le moteur. Une erreur d’indexation est signalée sur le compte. La sauvegarde confirmée reste disponible et le prochain enregistrement retente l’indexation.
 
 ## Sessions déjà existantes
 

@@ -63,6 +63,8 @@ npm start
 
 L’application s’ouvre dans ton navigateur. Renseigne ton VPS dans **Réglages**, puis clique sur **Ajouter des comptes**.
 
+Aux lancements suivants, WeeSpy recharge le dernier accès SSH vérifié. Si le serveur répond, **Ajouter des comptes** ouvre directement la saisie.
+
 Une fois ce navigateur autorisé, les nouveaux onglets et les redémarrages conservent l’accès au tableau de bord, sans lien spécial.
 
 Les fois suivantes, tu peux double-cliquer sur [`Lancer-WeeSpy-Connect.command`](operator/Lancer-WeeSpy-Connect.command), dans le dossier `operator`.
@@ -99,6 +101,7 @@ Pour Instagram et X, un secret 2FA peut être ajouté en troisième champ. Le [g
 
 - Les accès saisis servent à préparer l’import en mémoire, puis sont enregistrés sur **ton VPS** lors du lancement.
 - Les cookies restent sur le VPS. Le tableau reçoit uniquement leur nom, leur état et la date du contrôle ; le masque affiché ne contient aucun morceau du cookie.
+- Une sauvegarde réussie actualise le catalogue SQLite des sessions gérées sur le VPS. Il contient le réseau, l’emplacement, l’état et les dates de contrôle.
 - Le tableau de bord écoute uniquement sur ton Mac, sur `127.0.0.1`.
 - L’écran du Firefox distant passe par un tunnel SSH.
 - Aucun compte, mot de passe, cookie ou profil de navigateur réel n’est fourni dans ce dépôt.

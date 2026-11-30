@@ -69,6 +69,11 @@ export async function createServer({ operator = new Operator(), token = randomBy
         case '/api/setup-preview': return json(200, operator.previewSetup(data));
         case '/api/setup-check-ips': return json(200, operator.checkSetupIPs(data));
         case '/api/setup-cancel-checks': if (operator.setupRun?.state !== 'checking' && data.runId && data.runId === operator.ipChecks?.runId) operator.cancelIPChecks(); return json(200, operator.snapshot());
+        case '/api/setup-cancel': {
+          const checks = operator.ipChecks;
+          if (data.runId && data.runId === checks?.runId && data.previewId === checks.previewId && operator.setupRun?.state === 'checking') operator.cancelIPChecks();
+          return json(200, operator.snapshot());
+        }
         case '/api/setup-auto': return json(200, operator.autoConnectSetup(data));
         case '/api/setup-connect': return json(200, operator.setupAndConnect(data));
         case '/api/start': return json(200, operator.start(data.keys));
@@ -117,9 +122,13 @@ async function main() {
   let closing = false;
   const close = async () => { if (closing) return; closing = true; await app.close(); }; // Keep private access so existing tabs survive a restart.
   process.once('SIGINT', () => close().catch(() => { process.exitCode = 1; })); process.once('SIGTERM', () => close().catch(() => { process.exitCode = 1; }));
-  let target = { host: 'mon-vps' };
-  try { target = sshTarget(JSON.parse(await readFile(SETTINGS, 'utf8'))); } catch { /* Default WeeSpy VPS on first launch. */ }
-  app.operator.load(target).then(() => onTarget(app.operator.target)).catch(error => { app.operator.message = safeError(error); });
+  try {
+    const target = sshTarget(JSON.parse(await readFile(SETTINGS, 'utf8')));
+    app.operator.target = target;
+    app.operator.load(target).catch(error => { app.operator.message = safeError(error); });
+  } catch {
+    app.operator.message = 'Renseigne ton accès SSH pour charger le VPS.';
+  }
   app.operator.startMonitor();
   process.stdout.write(`WeeSpy Connect ouvert sur ${app.origin}. Garde cette fenêtre ouverte. Ctrl-C pour fermer.\n`);
   if (!process.argv.includes('--no-open')) spawn('/usr/bin/open', [app.origin + '/#' + app.token], { stdio: 'ignore' }).unref();

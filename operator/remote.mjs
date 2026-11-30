@@ -9,6 +9,7 @@ const REMOTE_JOBS = readFileSync(new URL('./vps/remote_jobs.py', import.meta.url
 const IP_CHECK = readFileSync(new URL('./vps/ip_check.py', import.meta.url), 'utf8');
 const SESSION_PROBE = readFileSync(new URL('./session_probe.py', import.meta.url), 'utf8');
 const SESSION_VALIDATION = readFileSync(new URL('./session_validation.py', import.meta.url), 'utf8');
+const SESSION_CATALOG = readFileSync(new URL('./vps/session_catalog.py', import.meta.url), 'utf8');
 export const REMOTE = `import sys,json,os,stat,hashlib,tempfile,fcntl,time,math
 root='/etc/weespy/account-sessions'
 bundle=root+'/operator-inventory.json'
@@ -29,6 +30,8 @@ def sha(data): return hashlib.sha256(data).hexdigest() if data is not None else 
 def version():
     b=read(bundle)
     return {'bundle':sha(b),'legacy':[] if b is not None else [sha(read(p)) for p in legacy]}
+def require_revision(expected):
+    if version()!=expected: sys.exit(75)
 def write(path,data):
     safe(path)
     fd,tmp=tempfile.mkstemp(prefix='.operator-',dir=root)
@@ -50,6 +53,7 @@ def statuses():
                 b=read(root+'/'+network+'-'+str(i)+'.json')
                 if b is None: continue
                 s=json.loads(b)
+                if s.get('network')!=network or s.get('index')!=i: raise ValueError('session slot')
                 item={k:s.get(k) for k in ('network','index','label','isp_alias','isp_ip','captured_at')}
                 required={'linkedin':['li_at','JSESSIONID'],'x':['auth_token','ct0'],'instagram':['sessionid']}[network]
                 cookies=s.get('cookies',[])
@@ -66,12 +70,13 @@ def statuses():
     return result
 SESSION_PROBE=${JSON.stringify(SESSION_PROBE)}
 ${SESSION_VALIDATION}
+${SESSION_CATALOG}
 ${EXISTING_READER}
 ${REMOTE_JOBS}
 req=json.load(sys.stdin)
 op=req.get('op')
 if op=='status':
-    if version()!=req['revision']: raise ValueError('changed')
+    require_revision(req['revision'])
     print(json.dumps({'statuses':statuses(),'existing':existing_sessions()}))
 elif op=='load':
     v=version(); b=read(bundle)
@@ -81,7 +86,7 @@ elif op=='load':
         old=[read(p) for p in legacy]
         if any(x is not None for x in old) and not all(x is not None for x in old): raise ValueError('incomplete')
         data['legacy']=[json.loads(x) for x in old] if all(x is not None for x in old) else None
-    if version()!=v: raise ValueError('changed')
+    require_revision(v)
     print(json.dumps(data))
 elif op in ('reserve','save'):
     safe(root); os.makedirs(root,mode=0o700,exist_ok=True); os.chown(root,0,0); os.chmod(root,0o700)
@@ -89,7 +94,7 @@ elif op in ('reserve','save'):
     fd=os.open(lock,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'a') as f:
         fcntl.flock(f,fcntl.LOCK_EX)
-        if version()!=req['revision']: raise ValueError('changed')
+        require_revision(req['revision'])
         if op=='reserve':
             inv=req['inventory']
             if inv.get('version')!=1 or len(inv['accounts'])>75 or len(inv['proxies'])>25: raise ValueError('inventory')
@@ -113,13 +118,14 @@ elif op in ('reserve','save'):
             path=root+'/'+s['network']+'-'+str(s['index'])+'.json'
             write(path,s)
             if json.loads(read(path))!=s: raise ValueError('readback')
-            print(json.dumps({'stored':True,'network':s['network'],'index':s['index'],'label':s['label'],'isp_ip':s['isp_ip'],'captured_at':s['captured_at'],'scope':s['verification']['scope'],'checkedAt':s['verification']['checked_at']}))
+            indexed=refresh_session_catalog(root,statuses(),safe)
+            print(json.dumps({'stored':True,'catalogIndexed':indexed,'network':s['network'],'index':s['index'],'label':s['label'],'isp_ip':s['isp_ip'],'captured_at':s['captured_at'],'scope':s['verification']['scope'],'checkedAt':s['verification']['checked_at']}))
             sys.exit(0)
         print(json.dumps({'revision':version()}))
 elif op in ('job_start','job_status','job_action'):
     print(json.dumps(job_request(req)))
 elif op in ('proxy_check','proxy_probe'):
-    if version()!=req['revision']:raise ValueError('changed')
+    require_revision(req['revision'])
     if op=='proxy_probe':
         p=req.get('proxy')
         if not isinstance(p,dict) or existing_ip(p.get('ip'))!=p.get('ip') or not isinstance(p.get('port'),int) or isinstance(p['port'],bool) or not 1<=p['port']<=65535:raise ValueError('proxy')
@@ -131,8 +137,14 @@ elif op in ('proxy_check','proxy_probe'):
             proxies=[{'ip':p['ip'],'port':fixed['port'],**fixed['credential_groups'][p['group']]} for p in fixed['exits']]
         p=next((p for p in proxies if p['ip']==req['ip']),None)
         if p is None:raise ValueError('proxy')
-    result=subprocess.run(['docker','run','--pull=never','--rm','-i','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--entrypoint','/opt/radar-venv/bin/python','weespy-radar-firefox:local','-B','-c',${JSON.stringify(IP_CHECK)}],input=json.dumps({'proxy':p,'expected_ip':p['ip']}),text=True,capture_output=True,timeout=25)
-    print(result.stdout if result.returncode==0 else json.dumps({'failure':'verification_unavailable'}))
+    check_name='weespy-operator-ip-'+uuid.uuid4().hex
+    try:
+        result=subprocess.run(['docker','run','--name',check_name,'--pull=never','--rm','-i','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--entrypoint','/opt/radar-venv/bin/python','weespy-radar-firefox:local','-B','-c',${JSON.stringify(IP_CHECK)}],input=json.dumps({'proxy':p,'expected_ip':p['ip']}),text=True,capture_output=True,timeout=25)
+        print(result.stdout if result.returncode==0 else json.dumps({'failure':'verification_unavailable'}))
+    except (OSError,subprocess.TimeoutExpired):
+        try: subprocess.run(['docker','rm','-f',check_name],capture_output=True,timeout=5)
+        except (OSError,subprocess.TimeoutExpired): pass
+        print(json.dumps({'failure':'verification_unavailable'}))
 else: raise ValueError('operation')
 `;
 const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
@@ -150,7 +162,17 @@ export class Remote {
       const result = await this.run('ssh', args, { input: JSON.stringify(request), signal, timeout: request.op === 'save' ? 100_000 : 45_000, maxBytes: 2_000_000 });
       data = JSON.parse(result.stdout);
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
-    } catch { const error = new OperatorError('VPS inaccessible ou inventaire modifié. Vérifie l’accès SSH, puis recharge le serveur dans les réglages.'); error.category = 'vps'; error.fatal = true; throw error; }
+    } catch (cause) {
+      if (signal?.aborted) signal.throwIfAborted();
+      const messages = {
+        75: 'L’inventaire a changé sur le VPS. Recharge le serveur avant de continuer.',
+        255: 'Connexion SSH impossible. Vérifie l’alias, la clé configurée et la clé d’hôte dans known_hosts.',
+      };
+      const error = new OperatorError(messages[cause?.exitCode] || 'Le VPS n’a pas répondu correctement. Vérifie l’accès SSH, sudo sans mot de passe et Python 3.');
+      error.category = 'vps';
+      error.fatal = true;
+      throw error;
+    }
     if (data.failure) {
       const failures = { engine_unavailable: ['vps','Le moteur Firefox automatique n’est pas disponible sur ce VPS. Aucun navigateur local ne sera lancé.'], engine_busy: ['browser','Un navigateur est déjà utilisé sur le VPS. Termine ce parcours avant de relancer.'], existing_conflict: ['identity','Ce compte ou cette IP est déjà géré par un service du VPS. Aucun doublon lancé.'], session_rejected: ['session','LinkedIn a rejeté la session depuis le VPS. Aucun remplacement de la session précédente.'], identity_mismatch: ['identity','Le VPS a reçu une autre identité LinkedIn. Aucun export validé.'], missing_cookies: ['session','Cookies requis absents ou expirés. Aucun export validé.'], stale_capture: ['session','Capture trop ancienne. Recommence la connexion.'], ip_mismatch: ['ip','La sortie du VPS ne correspond pas à l’IP attribuée.'], verification_unavailable: ['verification','Vérification Impit indisponible sur le VPS. La session reste non validée.'] };
       const [category,message] = failures[data.failure] || ['verification','Vérification distante impossible.'];

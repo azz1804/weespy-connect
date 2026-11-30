@@ -232,7 +232,8 @@ export async function connectAccount({ target, row, signal, report, waitForUser,
         const receipt = await save(payload, signal);
         if (!receipt || receipt.stored !== true) problem('Le VPS n’a pas confirmé la sauvegarde.', 'vps');
         if (row.network === 'linkedin' && receipt.scope !== 'vps_identity') problem('Identité LinkedIn non vérifiée depuis le VPS.');
-        report('saved', row.network === 'linkedin' ? 'Identité vérifiée depuis le VPS et session sauvegardée.' : 'Session stable dans Chrome et sauvegarde confirmée sur le VPS.', { verifiedAt: receipt.checkedAt, verificationScope: receipt.scope });
+        const message = row.network === 'linkedin' ? 'Identité vérifiée depuis le VPS et session sauvegardée.' : 'Session stable dans Chrome et sauvegarde confirmée sur le VPS.';
+        report('saved', message + (receipt.catalogIndexed === false ? ' Index SQLite indisponible.' : ''), { verifiedAt: receipt.checkedAt, verificationScope: receipt.scope });
         return 'saved';
       }
       stableSince = null; confirmed = false;

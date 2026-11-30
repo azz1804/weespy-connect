@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { mkdtemp, rm, stat, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, realpath, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,6 +64,14 @@ test('remote carries all imported secrets on stdin, uses strict host keys and co
   assert.ok(calls[0].args.includes('ControlMaster=no'));
   assert.equal(remote.revision.bundle, 'revision');
 });
+test('remote distinguishes transport errors, stale inventories, and proxy timeouts without echoing command output', async () => {
+  for (const [exitCode, message] of [[255, /Connexion SSH impossible/], [75, /inventaire a changé/]]) {
+    const remote = new Remote({ host: 'test-vps' }, async () => { throw Object.assign(new Error(secret), { exitCode }); });
+    await assert.rejects(remote.load(), error => error.category === 'vps' && error.fatal && message.test(error.message) && !error.message.includes(secret));
+  }
+  const remote = new Remote({ host: 'test-vps' }, async () => ({ stdout: '{"failure":"verification_unavailable"}' }));
+  await assert.rejects(remote.checkProxy(row()), error => error.category === 'verification' && !error.fatal);
+});
 
 test('remote transaction persists mode 600, refuses stale writers and mismatched sessions', async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'weespy-fake-remote-')));
@@ -80,7 +88,15 @@ test('remote transaction persists mode 600, refuses stale writers and mismatched
     assert.notEqual(call({ op: 'reserve', revision: loaded.revision, inventory: inventory() }).status, 0);
     const session = sessionPayload(row(), cookies);
     assert.notEqual(call({ op: 'save', revision, session: { ...session, isp_ip: '203.0.113.99' } }).status, 0);
-    assert.equal(call({ op: 'save', revision, session }).status, 0);
+    const saved = call({ op: 'save', revision, session });
+    assert.equal(saved.status, 0);
+    assert.equal(JSON.parse(saved.stdout).catalogIndexed, true);
+    const catalog = join(root, 'operator-session-catalog.sqlite3');
+    assert.equal((await stat(catalog)).mode & 0o777, 0o600);
+    const index = spawnSync('/usr/bin/python3', ['-c', "import sqlite3,sys,json; print(json.dumps(sqlite3.connect(sys.argv[1]).execute('SELECT * FROM managed_sessions').fetchall()))", catalog], { encoding: 'utf8' });
+    assert.equal(index.status, 0);
+    assert.deepEqual(JSON.parse(index.stdout)[0].slice(0, 3), ['linkedin', 1, 'valid']);
+    assert.ok(!(await readFile(catalog)).includes(cookies[0].value));
     const status = JSON.parse(call({ op: 'load' }).stdout).statuses;
     assert.equal(status.length, 1); assert.ok(!JSON.stringify(status).includes(cookies[0].value));
     assert.equal((await stat(join(root, 'linkedin-1.json'))).mode & 0o777, 0o600);
@@ -99,6 +115,11 @@ test('remote transaction persists mode 600, refuses stale writers and mismatched
     await writeFile(join(root, 'linkedin-1.json'), 'corrupt fixture');
     const corrupt = JSON.parse(call({ op: 'status', revision }).stdout).statuses;
     assert.deepEqual(corrupt, [{ network: 'linkedin', index: 1, problem: 'invalid' }]);
+    await rm(catalog);
+    await mkdir(catalog);
+    const withoutIndex = JSON.parse(call({ op: 'save', revision, session }).stdout);
+    assert.equal(withoutIndex.stored, true);
+    assert.equal(withoutIndex.catalogIndexed, false);
   } finally { await rm(temp, { recursive: true, force: true }); }
 });
 

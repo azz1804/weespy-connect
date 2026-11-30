@@ -134,7 +134,11 @@ export function commandRunner(command, args, { input = '', signal, timeout = 30_
     });
     child.on('close', code => {
       clearTimeout(timer);
-      if (failed || code !== 0) reject(new OperatorError('Commande locale ou SSH impossible.'));
+      if (failed || code !== 0) {
+        const error = new OperatorError('Commande locale ou SSH impossible.');
+        if (!failed) error.exitCode = code;
+        reject(error);
+      }
       else resolvePromise({ stdout: Buffer.concat(chunks).toString('utf8') });
       for (const chunk of chunks) chunk.fill(0);
     });

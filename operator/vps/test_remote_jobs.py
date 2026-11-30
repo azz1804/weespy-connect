@@ -10,6 +10,9 @@ class JobTests(unittest.TestCase):
         self.inv=dict(accounts=[dict(network='linkedin',index=1,record=dict(profile='synthetic',password='PRIVATE',email='fake@example.test'))],proxies=[dict(ip='192.0.2.1',port=12323,username='private',password='PRIVATE')])
         self.bundle=root+'/inventory.json';Path(self.bundle).write_text(json.dumps(self.inv))
         self.ns=dict(root=root,bundle=self.bundle,os=os,json=json,stat=__import__('stat'),hashlib=hashlib,re=re,fcntl=fcntl,safe=lambda _:None,version=lambda:{'bundle':'v'},read=lambda p:Path(p).read_bytes() if Path(p).exists() else None,write=lambda p,v:Path(p).write_text(json.dumps(v)),existing_sessions=lambda:{'accounts':[],'warnings':[]})
+        def require_revision(expected):
+            if self.ns['version']()!=expected: raise ValueError('changed')
+        self.ns['require_revision']=require_revision
         exec(Path(__file__).with_name('remote_jobs.py').read_text(),self.ns)
         self.request=dict(op='job_start',engine='vps-firefox-1',revision={'bundle':'v'},network='linkedin',index=1)
         self.started=False;self.commands=[]
@@ -26,6 +29,12 @@ class JobTests(unittest.TestCase):
         self.assertIn('--pull=never',command);self.assertIn('--read-only',command)
     def test_second_start_attaches_same_job_instead_of_launching_again(self):
         first=self.start();second=self.start();self.assertEqual(first['jobId'],second['jobId']);self.assertEqual(len([c for c in self.commands if c[:2]==['docker','run']]),1)
+    def test_failed_launch_removes_the_temporary_credentials(self):
+        run=self.run
+        self.run=lambda args,**kwargs: SimpleNamespace(returncode=1) if args[:2]==['docker','run'] else run(args,**kwargs)
+        self.assertEqual(self.start(),{'failure':'engine_unavailable'})
+        active=json.loads(Path(self.ns['JOBS'],'active.json').read_text())
+        self.assertFalse(Path(self.ns['job_path'](active['jobId']),'config.json').exists())
     def test_finished_container_is_allowed_to_drain_before_next_job(self):
         first=self.start();path=self.ns['job_path'](first['jobId']);self.ns['write'](path+'/status.json',dict(state='saved',actions=[],terminal=True))
         checks=0

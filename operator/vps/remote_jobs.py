@@ -12,9 +12,16 @@ def job_path(job):
     if not isinstance(job,str) or not re.fullmatch('[a-f0-9]{32}',job):raise ValueError('job')
     return JOBS+'/'+job
 
+def discard_job_config(path):
+    config=path+'/config.json'
+    safe(config)
+    try: os.unlink(config)
+    except FileNotFoundError: pass
+
 def job_public(job):
     path=job_path(job);s=json.loads(read(path+'/status.json'))
     if not s.get('terminal') and not running(CONTAINER):
+        discard_job_config(path)
         s.update(state='error',category='browser',message='Le navigateur du VPS s’est arrêté ; aucun nouvel export confirmé.',actions=[],terminal=True)
         write(path+'/status.json',s)
     allowed=('state','message','category','terminal','actions','promptId','ipVerified','verifiedAt','verificationScope','capturedAt','updatedAt','network','index')
@@ -27,12 +34,12 @@ def job_request(req):
         fcntl.flock(lock,fcntl.LOCK_EX)
         if req['op']=='job_start':
             if req.get('engine')!=ENGINE or not os.path.isfile(SOURCE+'/operator/vps/job.mjs'):return {'failure':'engine_unavailable'}
-            if version()!=req['revision']:raise ValueError('changed')
+            require_revision(req['revision'])
             inv=json.loads(read(bundle));a=next((a for a in inv['accounts'] if a['network']==req.get('network') and a['index']==req.get('index')),None)
             if not a:raise ValueError('account')
-            active=read(JOBS+'/active.json')
+            active=json.loads(read(JOBS+'/active.json') or b'{}')
             if active and running(CONTAINER):
-                active=json.loads(active);previous=job_public(active['jobId'])
+                previous=job_public(active['jobId'])
                 if previous.get('terminal'):
                     # A finished job may still be releasing its container/port.
                     until=time.monotonic()+8
@@ -41,6 +48,7 @@ def job_request(req):
                 else:
                     if active['network']==a['network'] and active['index']==a['index'] and active['revision']==req['revision']:return previous
                     return {'failure':'engine_busy'}
+            if active: discard_job_config(job_path(active['jobId']))
             if running('weespy-connect-firefox'):return {'failure':'engine_busy'}
             checked=subprocess.run(['docker','image','inspect','--format','{{index .Config.Labels "weespy.operator.engine"}}',IMAGE],capture_output=True,text=True,timeout=10)
             if checked.returncode or checked.stdout.strip()!=ENGINE:return {'failure':'engine_unavailable'}
@@ -59,8 +67,9 @@ def job_request(req):
             # Persist the handle before dispatch, so an SSH timeout is recoverable.
             write(JOBS+'/active.json',dict(jobId=job,network=a['network'],index=a['index'],revision=req['revision']))
             launched=subprocess.run(args,capture_output=True,text=True,timeout=20)
-            if launched.returncode:return {'failure':'engine_unavailable'}
-            write(JOBS+'/active.json',dict(jobId=job,network=a['network'],index=a['index'],revision=req['revision']))
+            if launched.returncode:
+                if not running(CONTAINER): discard_job_config(path)
+                return {'failure':'engine_unavailable'}
             return job_public(job)
         job=req.get('jobId');path=job_path(job);active=json.loads(read(JOBS+'/active.json') or b'{}')
         if active.get('jobId')!=job:raise ValueError('job')

@@ -51,5 +51,26 @@ test('an old tab closing cannot cancel an automatic run through the draft-cancel
   const response=await fetch(app.origin+'/api/setup-cancel-checks',{method:'POST',headers:{Authorization:'Bearer '+app.token,'Content-Type':'application/json'},body:JSON.stringify({runId})});
   assert.equal(response.status,200);assert.equal(f.operator.ipChecks.runId,runId);
   release();await f.operator.setupJob;assert.deepEqual(f.connected,['x']);
- }finally{await app.close();}
+ }finally{release?.();await app.close();}
+});
+
+test('explicitly leaving setup only cancels the matching automatic IP checks', async () => {
+ const {createServer}=await import('./server.mjs');
+ let release;
+ const f=await fixture(()=>new Promise(resolve=>{ release=resolve; }));
+ const app=await createServer({operator:f.operator});
+ const cancel=(runId,previewId)=>fetch(app.origin+'/api/setup-cancel',{method:'POST',headers:{Authorization:'Bearer '+app.token,'Content-Type':'application/json'},body:JSON.stringify({runId,previewId})});
+ try {
+  const {previewId}=f.operator.previewSetup(f.data);
+  f.operator.autoConnectSetup({...f.data,previewId});
+  const {runId}=f.operator.ipChecks;
+  assert.equal((await cancel(runId,'old-preview')).status,200);
+  assert.equal(f.operator.ipChecks.runId,runId);
+  assert.equal((await cancel(runId,previewId)).status,200);
+  release();
+  await f.operator.setupJob;
+  assert.equal(f.operator.setupRun.state,'stopped');
+  assert.deepEqual(f.reserved,[]);
+  assert.deepEqual(f.connected,[]);
+ } finally {release?.();await app.close();}
 });

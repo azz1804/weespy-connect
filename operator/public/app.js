@@ -36,7 +36,7 @@ function disable() {
   $('settings-open').disabled = pending || view === 'setup';
   $('connect-pending').disabled = busy || !!state?.discoveryWarnings?.length; $('stop').disabled = pending;
   $('setup-next').disabled = busy || (step === 3 && (!review?.accounts.length || !reviewIPsReady()));
-  $('retry-ips').disabled = busy || !review || reviewChecks().some(r => ['queued', 'checking'].includes(r.state));
+  $('retry-ips').disabled = busy || !review?.accounts.length || reviewChecks().some(r => ['queued', 'checking'].includes(r.state));
   $('setup-back').disabled = busy; $('setup-cancel').disabled = pending; $('setup-next').hidden = step === 3;
   document.querySelectorAll('[data-connect]').forEach(button => button.disabled = busy || !!state?.discoveryWarnings?.length);
   document.querySelectorAll('[data-action], [data-view]').forEach(button => button.disabled = pending);
@@ -56,6 +56,7 @@ function renderRows() {
   const signature = JSON.stringify([rows, state.active, state.actions, state.queue, state.browserUrl, filter, search, dashboardNetwork]);
   if (signature === tableSignature) return; tableSignature = signature;
   const openDetails = new Set([...document.querySelectorAll('details[data-history][open]')].map(d => d.dataset.history));
+  const openProofs = new Set([...document.querySelectorAll('details[data-cookie-proof][open]')].map(d => d.dataset.cookieProof));
   const fragment = document.createDocumentFragment();
   let previousNetwork;
   for (const account of rows) {
@@ -63,6 +64,7 @@ function renderRows() {
       const group = element('tr', undefined, 'network-group'), cell = element('td'); cell.colSpan = 5;
       const count = rows.filter(a => a.network === account.network).length;
       cell.append(element('strong', networks[account.network]), element('span', `${count} compte${count > 1 ? 's' : ''}`));
+      group.setAttribute('role', 'row'); cell.setAttribute('role', 'cell');
       group.append(cell); fragment.append(group); previousNetwork = account.network;
     }
     const tr = element('tr'); tr.dataset.accountNetwork = account.network; tr.dataset.accountKey = account.key; if (state.active === account.key) tr.classList.add('active-row');
@@ -81,7 +83,7 @@ function renderRows() {
     const detail = element('td', undefined, 'detail-cell');
     const category = categoryNames[account.category];
     detail.append(element('p', account.state === 'ready' ? '—' : (category ? category + ' · ' : '') + account.message, issues(account) ? 'row-message problem' : 'row-message'));
-    detail.append(cookieProof(account));
+    if (account.cookieEvidence) detail.append(cookieProof(account, openProofs.has(account.key)));
     if (account.serviceCheckedAt) detail.append(element('span', 'Dernier retour du service : ' + new Date(account.serviceCheckedAt).toLocaleDateString('fr-FR') + ' à ' + time(account.serviceCheckedAt), 'subtext'));
     if (account.ipHealth?.state === 'error' && account.category !== 'ip') detail.append(element('p', 'IP · ' + account.ipHealth.message, 'row-message problem'));
     if (account.history?.length) {
@@ -101,10 +103,17 @@ function renderRows() {
       if (state.actions.includes('confirm')) action.append(rowAction('Confirmer le compte', account.key, 'confirm', true));
       action.append(rowAction('Passer', account.key, 'skip'));
     } else action.append(rowAction(account.state === 'ready' ? 'Connecter' : 'Reconnecter', account.key, 'connect'));
-    tr.append(who, ip, status, detail, action); fragment.append(tr);
+    tr.setAttribute('role', 'row');
+    for (const [cell, label] of [[who, 'Compte'], [ip, 'IP fixe'], [status, 'État'], [detail, 'Détail'], [action, 'Actions']]) {
+      cell.setAttribute('role', 'cell');
+      cell.dataset.label = label;
+      tr.append(cell);
+    }
+    fragment.append(tr);
   }
   $('account-rows').replaceChildren(fragment); $('empty').hidden = state.accounts.length > 0 || !state.loaded;
   $('no-results').hidden = rows.length > 0 || !state.accounts.length;
+  document.querySelector('.table-scroll').hidden = !rows.length;
 }
 function render() {
   const selected = networkAccounts();
@@ -118,9 +127,9 @@ function render() {
   $('count-issues').textContent = selected.filter(issues).length;
   $('existing-warning').hidden = !state.discoveryWarnings?.length;
   $('existing-warning').textContent = 'Certaines sources de sessions du VPS ne peuvent pas être lues. Le dernier état est conservé et les nouvelles connexions sont suspendues pour éviter les doublons.';
-  const destination = state.target === 'mon-vps' ? 'VPS' : state.target || 'VPS';
-  $('vps-status').textContent = `${destination} · ${state.vps?.state === 'ok' ? 'accessible' : state.vps?.state === 'error' ? 'à vérifier' : 'connexion…'}`;
-  $('vps-status').className = 'server-status ' + (state.vps?.state || 'unknown');
+  const vpsLabel = state.vps.state === 'ok' ? 'Accessible' : state.vps.state === 'error' ? 'À vérifier' : state.target ? 'Connexion…' : 'À configurer';
+  $('vps-status').textContent = 'VPS · ' + vpsLabel;
+  $('vps-status').className = 'server-status ' + state.vps.state;
   $('vps-error').hidden = state.vps?.state !== 'error'; $('vps-error').textContent = state.vps?.message || 'Le VPS ne répond plus. Ouvre les réglages pour vérifier la connexion.';
   const remaining = selected.filter(connectable).length;
   $('connect-pending').hidden = !remaining || state.busy; $('connect-pending').textContent = `Connecter ${remaining === 1 ? 'le compte' : 'les ' + remaining + ' comptes'}${dashboardNetwork === 'all' ? '' : ' ' + networks[dashboardNetwork]} en attente`;
@@ -145,7 +154,13 @@ function showView(next, focus = true) {
   if (focus) { $(next === 'home' ? 'home-title' : next === 'accounts' ? 'accounts-title' : 'setup-title').focus({ preventScroll: true }); window.scrollTo({ top: 0 }); }
   disable();
 }
-function cancelChecks() { const runId = state?.ipChecks?.runId; if (runId && state?.setupRun?.state !== 'checking') api('setup-cancel-checks', { runId }).catch(() => {}); }
+function cancelChecks() {
+  const checks = state?.ipChecks;
+  if (checks?.runId && checks.previewId === review?.previewId) {
+    const path = state.setupRun?.state === 'checking' ? 'setup-cancel' : 'setup-cancel-checks';
+    api(path, { runId: checks.runId, previewId: checks.previewId }).catch(showAccessError);
+  }
+}
 function clearDraft() {
   if (review) cancelChecks();
   for (const id of ['setup-proxies', 'setup-linkedin', 'setup-x', 'setup-instagram']) $(id).value = '';
@@ -154,19 +169,23 @@ function clearDraft() {
 function navigate(next) { if (view === 'setup') clearDraft(); showView(next); }
 document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => navigate(button.dataset.view)));
 document.querySelector('.brand').addEventListener('click', event => { event.preventDefault(); if (!pending) navigate('home'); });
-function openAccounts(nextFilter = 'all') { dashboardNetwork = 'all'; sessionStorage.setItem('weespy-network-filter', dashboardNetwork); filter = nextFilter; $('search').value = ''; updateFilters(); if (state) render(); navigate('accounts'); }
+function openAccounts(nextFilter = 'all', nextNetwork = 'all') { dashboardNetwork = nextNetwork; sessionStorage.setItem('weespy-network-filter', dashboardNetwork); filter = nextFilter; $('search').value = ''; updateFilters(); if (state) render(); navigate('accounts'); }
 document.querySelectorAll('[data-overview]').forEach(button => button.addEventListener('click', () => openAccounts(button.dataset.overview === 'pending' ? 'attention' : button.dataset.overview)));
 $('activity-open').addEventListener('click', () => openAccounts());
+$('home-networks').addEventListener('click', event => {
+  const row = event.target.closest('[data-open-network]');
+  if (row) openAccounts('all', row.dataset.openNetwork);
+});
 function renderHome() {
   const remaining = state.accounts.filter(connectable).length, saved = state.accounts.filter(stored).length;
   $('nav-count').textContent = state.accounts.length;
   $('home-stored').textContent = saved; $('home-pending').textContent = remaining; $('home-issues').textContent = state.accounts.filter(issues).length;
   $('home-ip-count').textContent = state.proxies.length;
-  $('home-server-name').textContent = state.target === 'mon-vps' ? 'VPS · WeeSpy' : state.target || 'Ton premier VPS';
-  $('home-server-host').textContent = state.target || 'À renseigner pour commencer';
-  $('home-server-state').textContent = state.vps.state === 'ok' ? 'Accessible' : state.vps.state === 'error' ? 'À vérifier' : 'Connexion…';
+  $('home-server-name').textContent = state.target || 'Aucun serveur configuré';
+  $('home-server-host').textContent = state.vps.checkedAt ? 'Dernier contrôle à ' + time(state.vps.checkedAt) : state.target ? 'Vérification de l’accès SSH' : 'Accès par clé SSH';
+  $('home-server-state').textContent = state.vps.state === 'ok' ? 'Accessible' : state.vps.state === 'error' ? 'À vérifier' : state.target ? 'Connexion…' : 'À configurer';
   $('home-server-state').className = 'state ' + (state.vps.state === 'ok' ? 'saved' : state.vps.state === 'error' ? 'error' : 'ready');
-  $('home-start').textContent = !state.loaded || !state.accounts.length ? 'Commencer la configuration →' : remaining ? 'Tout connecter →' : 'Ajouter des comptes →';
+  $('home-start').textContent = state.loaded ? '+ Ajouter des comptes' : 'Configurer le VPS';
   $('home-total').textContent = `${state.accounts.length} compte${state.accounts.length > 1 ? 's' : ''} au total`;
   const checkingIPs = state.setupRun?.state === 'checking';
   const running = state.busy && !!(state.active || state.queue.length || checkingIPs);
@@ -179,10 +198,11 @@ function renderHome() {
   if (signature !== networkSignature) {
     networkSignature = signature; const content = document.createDocumentFragment();
     for (const item of counts) {
-      const line = element('div', undefined, 'network-line'), icon = element('span', { linkedin: 'in', x: '𝕏', instagram: '◎' }[item.key], 'network-icon ' + item.key);
+      const line = element('button', undefined, 'network-line'), icon = element('span', { linkedin: 'in', x: '𝕏', instagram: '◎' }[item.key], 'network-icon ' + item.key);
+      line.type = 'button'; line.dataset.openNetwork = item.key;
       icon.setAttribute('aria-hidden', 'true');
       const title = element('div', undefined, 'network-name'); title.append(element('strong', networks[item.key]), element('span', `${item.total} compte${item.total > 1 ? 's' : ''}`));
-      const status = element('span', item.total ? `${item.saved} / ${item.total} sur le VPS` : 'Prêt à accueillir tes comptes', 'network-state');
+      const status = element('span', item.total ? `${item.saved} / ${item.total} sur le VPS` : 'Aucune session', 'network-state');
       line.append(icon, title, status); content.append(line);
     }
     $('home-networks').replaceChildren(content);
@@ -221,12 +241,12 @@ function setStep(next) {
   const heading = $('step-' + next).querySelector('h2'); heading.tabIndex = -1; heading.focus({ preventScroll: true }); window.scrollTo({ top: 0 });
 }
 function openSetup() {
-  clearDraft(); const target = state?.connection || { host: 'mon-vps' };
+  clearDraft(); const target = state?.connection || { host: '' };
   $('setup-host').value = target.host; $('setup-port').value = target.port || ''; $('setup-identity').value = target.identity || '';
-  $('include-pending').checked = false; selectNetwork('linkedin'); showView('setup', false); setStep(1);
+  $('include-pending').checked = false; selectNetwork('linkedin'); showView('setup', false); setStep(targetMatches() ? 2 : 1);
 }
-['home-start', 'home-server-edit', 'add-open', 'empty-add'].forEach(id => $(id).addEventListener('click', openSetup));
-$('setup-cancel').addEventListener('click', () => { if (state?.setupRun?.state === 'checking') api('action', { action: 'stop' }).catch(showAccessError); navigate('home'); });
+['home-start', 'add-open', 'empty-add'].forEach(id => $(id).addEventListener('click', openSetup));
+$('setup-cancel').addEventListener('click', () => navigate('home'));
 $('setup-back').addEventListener('click', () => { cancelChecks(); review = null; setStep(step - 1); });
 ['setup-host', 'setup-port', 'setup-identity'].forEach(id => $(id).addEventListener('input', updateSetupContext));
 function setupData() { return { proxies: $('setup-proxies').value, accounts: Object.fromEntries(Object.keys(networks).map(key => [key, $('setup-' + key).value])), includePending: $('include-pending').checked }; }
@@ -253,6 +273,8 @@ document.querySelectorAll('[data-network]').forEach(button => {
 });
 for (const key of Object.keys(networks)) $('setup-' + key).addEventListener('input', updateEntryCounts);
 function renderReview() {
+  $('ip-checks').hidden = !review.accounts.length;
+  $('review-table').hidden = !review.accounts.length;
   $('review-target').textContent = review.target === 'mon-vps' ? 'VPS' : review.target;
   $('review-count').textContent = review.accounts.length; $('review-ips').textContent = review.totalIPs;
   $('review-title').textContent = review.accounts.length ? 'Vérifions les IP avant de démarrer.' : 'Aucun compte à connecter.';
@@ -286,12 +308,13 @@ function renderIPChecks() {
   if (review.accounts.length) $('review-title').textContent = reviewIPsReady() ? 'IP validées · lancement des connexions…' : failed ? 'Des IP demandent une correction.' : 'Vérifions les IP avant de démarrer.';
 }
 $('retry-ips').addEventListener('click', () => act(async () => { state = await api('setup-auto', { ...setupData(), previewId: review.previewId }); renderIPChecks(); }, 'setup-error'));
-function cookieProof(account) {
-  const panel = element('div', undefined, 'cookie-proof');
+function cookieProof(account, open) {
+  const panel = element('details', undefined, 'cookie-proof');
+  panel.open = open;
+  panel.dataset.cookieProof = account.key;
   const evidence = account.cookieEvidence;
-  if (!evidence) { panel.append(element('span', 'Cookies : présence non contrôlée', 'subtext')); return panel; }
   const previous = !['saved', 'existing'].includes(account.state);
-  panel.append(element('span', previous ? 'Cookies de la sauvegarde précédente' : 'Cookies sauvegardés sur le VPS', 'cookie-heading'));
+  panel.append(element('summary', previous ? 'Cookies de la sauvegarde précédente' : 'Cookies sauvegardés sur le VPS'));
   for (const cookie of evidence.cookies) {
     const line = element('span', undefined, 'cookie-line');
     line.append(element('code', cookie.name), element('span', cookie.state === 'present' || cookie.state === 'expired' ? '••••••••' : '—', 'cookie-mask'), element('span', {present:'Présent', missing:'Absent', expired:'Expiré', unknown:'Non contrôlé'}[cookie.state], 'subtext'));
@@ -310,19 +333,23 @@ $('setup-form').addEventListener('submit', event => {
       setStep(2);
     } else if (step === 2) {
       review = await api('setup-preview', setupData()); renderReview(); setStep(3);
-      state = await api('setup-auto', { ...setupData(), previewId: review.previewId }); renderIPChecks();
+      if (review.accounts.length) {
+        state = await api('setup-auto', { ...setupData(), previewId: review.previewId }); renderIPChecks();
+      }
     } else {
       await api('setup-connect', { ...setupData(), previewId: review.previewId });
       clearDraft(); openAccounts();
     }
   }, 'setup-error');
 });
-$('settings-open').addEventListener('click', () => {
+function openSettings() {
+  $('settings-error').hidden = true;
   if (state?.connection) { $('host').value = state.connection.host; $('port').value = state.connection.port || ''; $('identity').value = state.connection.identity || ''; }
   const list = document.createDocumentFragment();
   for (const proxy of state?.proxies || []) list.append(element('p', `${proxy.ip} · ${proxy.availableNetworks.length ? 'Disponible pour ' + proxy.availableNetworks.map(n => networks[n]).join(', ') : 'Attribuée sur les trois réseaux'}`, 'hint'));
   $('ip-list').replaceChildren(list); $('settings-dialog').showModal();
-});
+}
+['settings-open', 'home-server-edit'].forEach(id => $(id).addEventListener('click', openSettings));
 document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => $(button.dataset.close).close()));
 $('server-form').addEventListener('submit', event => { event.preventDefault(); act(async () => { await api('load', { host: $('host').value.trim(), port: $('port').value, identity: $('identity').value.trim() }); $('settings-dialog').close(); }, 'settings-error'); });
 $('connect-pending').addEventListener('click', () => { const keys = state ? networkAccounts().filter(connectable).map(a => a.key) : []; if (keys.length) act(() => api('start', { keys })); });

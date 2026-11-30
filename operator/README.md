@@ -19,9 +19,9 @@ Il faut macOS, Node.js 26 et un navigateur pour afficher le tableau de bord. Fir
 
 ## Ajouter et connecter
 
-Le dernier VPS est chargé automatiquement à l’ouverture. Au premier démarrage, l’application utilise l’alias WeeSpy `mon-vps`. Pour choisir un autre serveur, ouvre **Réglages**, renseigne l’accès SSH et clique **Enregistrer et charger**.
+Le dernier VPS vérifié est chargé automatiquement à l’ouverture. Au premier démarrage, ouvre **Réglages**, renseigne l’accès SSH et clique **Vérifier et enregistrer**. WeeSpy utilise ta configuration OpenSSH existante en mode non interactif.
 
-Depuis l’accueil, clique **Tout connecter** (ou **Commencer la configuration** sur une installation vide). **Ajouter des comptes**, dans l’onglet Comptes, ouvre le même parcours :
+Depuis l’accueil ou l’onglet **Comptes**, clique sur **Ajouter des comptes**. Le parcours s’ouvre directement à la saisie si le VPS est déjà accessible.
 
 1. **Ton VPS** : vérifie l’accès SSH prérempli ou renseigne un autre serveur. L’application vérifie le serveur et récupère son inventaire.
 2. **Tes accès** : colle les IP supplémentaires, puis tes comptes dans les onglets LinkedIn, X et Instagram. Tu peux remplir les trois réseaux dans le même import. Les IP disponibles pour chaque réseau sont attribuées automatiquement. Laisse le champ IP vide si elles suffisent ; seules les IP supplémentaires nécessaires sont ajoutées. L’option d’inclure les comptes en attente est décochée par défaut et ne concerne que les réseaux saisis. Clique sur **Vérifier et connecter** pour lancer le parcours automatique.
@@ -38,6 +38,8 @@ Les affectations sont sauvegardées sur le VPS, puis les comptes passent dans la
 Le sélecteur **Tous les réseaux / Instagram / X / LinkedIn** regroupe ou filtre les comptes par type. Dans la vue Tous, les comptes sont regroupés dans cet ordre, avec un titre par réseau et les noms classés dans chaque groupe. Le réseau choisi reste mémorisé dans l’onglet. Les filtres **Tous**, **À connecter**, **À vérifier** et **Sur le VPS**, ainsi que la recherche, s’appliquent à ce réseau. Le bouton **Connecter les N en attente** lance uniquement les comptes en attente du réseau sélectionné (tous les réseaux si Tous est sélectionné), indépendamment du filtre d’état ou de la recherche. Les IP attribuées restent inchangées. Son **Historique** garde les 15 derniers changements d’état pendant l’ouverture de l’application ; il est effacé au rechargement du VPS ou à l’arrêt du logiciel.
 
 ## Cookies masqués
+
+Le [catalogue SQLite des sessions](vps/README.md#catalogue-des-sessions) est actualisé après chaque sauvegarde réussie. Le suivi de l’application continue de lire les fichiers de session pour détecter les expirations entre deux sauvegardes.
 
 Chaque ligne affiche les cookies requis (`li_at` et `JSESSIONID`, `auth_token` et `ct0`, ou `sessionid`) avec un masque fixe, leur présence ou expiration et la date de lecture sur le VPS. Aucune valeur, longueur, empreinte ou portion de cookie ne traverse SSH vers le tableau de bord. L’identité vérifiée est présentée avec sa propre date : la présence d’un fichier ne prouve pas une connexion actuelle. Une tentative échouée affiche les éventuels cookies comme ceux de la sauvegarde précédente. Les sessions déjà présentes dans les services sont incluses ; les exports Firefox doivent correspondre au compte, à l’IP et à la date du manifeste. Une source devenue illisible ne conserve pas de preuve de présence actuelle.
 

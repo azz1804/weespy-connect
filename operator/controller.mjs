@@ -56,7 +56,7 @@ export class Operator {
       if (['error', 'human', 'skipped', 'stopped'].includes(old?.state) && old.capturedAt === s.captured_at) { this.statuses.set(row.key, { ...old, cookieEvidence: status.cookieEvidence }); continue; }
       if (s.cookie_state === 'expired') Object.assign(status, { state: 'expired', category: 'session', message: 'Session expirée sur le VPS. Clique sur Reconnecter.' });
       else if (s.cookie_state === 'missing') Object.assign(status, { state: 'error', category: 'session', message: 'Session incomplète sur le VPS. Clique sur Reconnecter.' });
-      else if (old?.state === 'saved' && old.capturedAt === s.captured_at && Date.parse(this.now()) - Date.parse(old.verifiedAt || 0) < 300_000) Object.assign(status, { state: 'saved', message: old.verificationScope === 'vps_identity' ? 'Identité vérifiée récemment depuis le VPS. Session sauvegardée.' : 'Session reconnue dans Firefox sur le VPS et sauvegardée.' });
+      else if (old?.state === 'saved' && old.capturedAt === s.captured_at && Date.parse(this.now()) - Date.parse(old.verifiedAt || 0) < 300_000) Object.assign(status, { state: 'saved', message: old.message });
       else Object.assign(status, { state: 'existing', message: 'Session présente sur le VPS, sans expiration connue. Validité auprès du réseau non revérifiée.' });
       this.setStatus(row.key, status);
     }
@@ -163,7 +163,7 @@ export class Operator {
           checks.rows[i] = { ip: proxy.ip, state: 'ok', checkedAt: this.now() };
         } catch (error) {
           if (controller.signal.aborted) return;
-          checks.rows[i] = { ip: proxy.ip, state: 'error', checkedAt: this.now(), message: error.category === 'vps' ? 'VPS inaccessible. Vérifie l’accès SSH.' : error.category === 'ip' ? 'La sortie ne correspond pas à cette IP.' : 'Contrôle impossible : accès proxy ou service de vérification indisponible.' };
+          checks.rows[i] = { ip: proxy.ip, state: 'error', checkedAt: this.now(), message: error.category === 'vps' ? safeError(error) : error.category === 'ip' ? 'La sortie ne correspond pas à cette IP.' : 'Contrôle impossible : accès proxy ou service de vérification indisponible.' };
         }
       }
     })();

@@ -3,6 +3,7 @@ import asyncio,json,logging,os,subprocess,sys,time
 from pathlib import Path
 from urllib.parse import quote,urlsplit
 from gateway import Gateway
+from ip_check import check_exit
 logging.disable(logging.CRITICAL)
 
 class Runtime:
@@ -19,11 +20,10 @@ async def main():
         child=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);children.append(child);return child
     try:
         async with Gateway(runtime,'account',idle_seconds=20) as gateway:
-            import impit
-            async with impit.AsyncClient(proxy=gateway.url,browser='chrome',http3=False,verify=True,timeout=15,follow_redirects=False) as client:
-                response=await client.get('https://api.ipify.org?format=json')
-                if response.status_code!=200 or response.json().get('ip')!=data['expected_ip']:
-                    print(json.dumps({'error':'ip'}),flush=True);return
+            result=await check_exit(gateway.url,data['expected_ip'])
+            if result.get('ok') is not True:
+                error='ip' if result.get('failure')=='ip_mismatch' else 'verification'
+                print(json.dumps({'error':error}),flush=True);return
             os.environ['DISPLAY']=':99';os.environ['HOME']='/tmp/desktop'
             for key,directory in [('HOME',''),('XDG_CONFIG_HOME','config'),('XDG_CACHE_HOME','cache'),('XDG_DATA_HOME','data'),('XDG_RUNTIME_DIR','run')]:
                 path=Path('/tmp/desktop')/directory;path.mkdir(mode=0o700,parents=True,exist_ok=True);os.environ[key]=str(path)

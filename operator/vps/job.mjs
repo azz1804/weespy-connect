@@ -7,6 +7,7 @@ import { Remote, REMOTE } from '../remote.mjs';
 import { NETWORKS, OperatorError, commandRunner } from '../../connect.mjs';
 
 const config=JSON.parse(readFileSync('/job/config.json','utf8'));
+unlinkSync('/job/config.json');
 const controller=new AbortController();let pending, prompt=0, state={state:'checking',message:'Préparation de Firefox sur le VPS…',actions:[],terminal:false};
 function publish(patch){state={...state,...patch,updatedAt:new Date().toISOString()};writeFileSync('/job/status.tmp',JSON.stringify(state),{mode:0o600});renameSync('/job/status.tmp','/job/status.json');}
 function problem(message,category='browser'){const error=new OperatorError(message);error.category=category;return error;}
@@ -27,7 +28,12 @@ async function open(_target,row,signal,report){
   createInterface({input:child.stdout}).on('line',line=>{try{
     if(line.length>500000)throw Error();const value=JSON.parse(line);
     if(value.ready){readyResolve();return;}
-    if(!value.id){if(value.error==='ip')readyReject(problem('La sortie du VPS ne correspond pas à l’IP attribuée.','ip'));else rejectAll();return;}
+    if (!value.id) {
+      if (value.error === 'ip') readyReject(problem('La sortie du VPS ne correspond pas à l’IP attribuée.', 'ip'));
+      else if (value.error === 'verification') readyReject(problem('Le contrôle IP avec Impit est indisponible.', 'verification'));
+      else rejectAll();
+      return;
+    }
     const request=requests.get(value.id);if(!request)return;requests.delete(value.id);value.error?request.reject(problem('Action Firefox impossible sur le VPS.')):request.resolve(value.value);
   }catch{rejectAll();}});
   const call=(method,extra={})=>new Promise((resolve,reject)=>{
@@ -63,4 +69,4 @@ try{
     }),save:async session=>{const receipt=await remote.save(session,controller.signal);publish({capturedAt:receipt.captured_at});return receipt;}});
   publish({terminal:true,actions:[]});
 }catch(error){publish({terminal:true,actions:[],state:controller.signal.aborted?'stopped':'error',category:error instanceof OperatorError?error.category||'browser':'browser',message:controller.signal.aborted?'Connexion arrêtée sur le VPS.':error instanceof OperatorError?error.message:'Erreur du navigateur sur le VPS ; aucun nouvel export confirmé.'});}
-finally{clearInterval(controls);clearTimeout(deadline);try{unlinkSync('/job/config.json');}catch{}}
+finally{clearInterval(controls);clearTimeout(deadline);}
