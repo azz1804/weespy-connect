@@ -7,9 +7,13 @@ from ip_check import check_exit
 logging.disable(logging.CRITICAL)
 
 class Runtime:
-    def __init__(self,proxy):self.proxies={'account':proxy};self.until=time.monotonic()+1800;self.bytes=0
+    def __init__(self,proxy):self.proxies={'account':proxy};self.until=time.monotonic()+3600;self.bytes=0
+    # A CAPTCHA or e-mail verification can keep the operator at the keyboard well
+    # past 30 min; 1 h gives room without surrendering the hard deadline. Still
+    # bounded in bytes to stop a runaway page.
     def check(self):
         if time.monotonic()>self.until or self.bytes>100*1024*1024:raise RuntimeError('limit')
+    def defer(self,extra_seconds=1800):self.until=max(self.until,time.monotonic()+extra_seconds)
     def debit(self,direction,size):self.bytes+=size;self.check()
     def event(self,*args,**kwargs):pass
 
@@ -44,10 +48,13 @@ async def main():
             Path('/profile/user.js').write_text(''.join('user_pref('+json.dumps(key)+', '+json.dumps(value)+');\n' for key,value in prefs.items()))
             for key,value in prefs.items():options.set_preference(key,value)
             driver=await asyncio.to_thread(webdriver.Firefox,options=options,service=Service(executable_path='/usr/local/bin/geckodriver',log_output=subprocess.DEVNULL))
-            await asyncio.to_thread(driver.set_script_timeout,15);await asyncio.to_thread(driver.set_page_load_timeout,30)
-            await asyncio.to_thread(driver.get,'https://api.ipify.org')
-            browser_ip=await asyncio.to_thread(driver.execute_script,'return document.body.innerText;')
-            if len(browser_ip)>4096 or browser_ip.strip()!=data['expected_ip']:
+            await asyncio.to_thread(driver.set_script_timeout,25);await asyncio.to_thread(driver.set_page_load_timeout,30)
+            await asyncio.to_thread(driver.get,'https://api.ipify.org/?format=json')
+            # Parse the structured response rather than relying on body.innerText
+            # whitespace; a transient wrapper or <pre> would otherwise yield a
+            # false ip_mismatch even when the proxy is correct.
+            payload=await asyncio.to_thread(driver.execute_script,'try{return JSON.parse(document.body.innerText).ip;}catch(_){return null;}')
+            if not isinstance(payload,str) or len(payload)>64 or payload!=data['expected_ip']:
                 print(json.dumps({'error':'ip'}),flush=True);return
             from session_start import start_login_page
             await asyncio.to_thread(start_login_page,driver,data['network'],data['login'])
@@ -63,7 +70,13 @@ async def main():
                     elif method=='cookies':
                         cookies=await asyncio.to_thread(driver.get_cookies)
                         value=[dict(name=c['name'],value=c['value'],domain=c['domain'],path=c.get('path','/'),secure=c.get('secure',True),httpOnly=c.get('httpOnly',False),expires=c.get('expiry',-1),session='expiry' not in c) for c in cookies]
-                    elif method=='restart':await asyncio.to_thread(driver.get,data['login'])
+                    elif method=='restart':
+                        # Reuse start_login_page so an X profile with stale cookies
+                        # goes through the same home-first probe as on first open.
+                        # Restart also extends the hard deadline so a long 2FA
+                        # continuation does not run into the 1-hour cap.
+                        runtime.defer()
+                        await asyncio.to_thread(start_login_page,driver,data['network'],data['login'])
                     elif method=='close':await asyncio.to_thread(driver.quit);driver=None
                     else:raise ValueError('method')
                     print(json.dumps({'id':request['id'],'value':value}),flush=True)

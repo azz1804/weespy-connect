@@ -60,8 +60,9 @@ test('remote carries all imported secrets on stdin, uses strict host keys and co
   assert.ok(calls[0].options.input.includes(secret));
   assert.ok(!JSON.stringify(calls[0].args).includes(secret));
   assert.ok(calls[0].args.includes('StrictHostKeyChecking=yes'));
-  assert.ok(calls[0].args.includes('ControlPath=none'));
-  assert.ok(calls[0].args.includes('ControlMaster=no'));
+  assert.ok(calls[0].args.some(arg => typeof arg === 'string' && arg.startsWith('ControlPath=') && arg.includes('WeespyConnect')));
+  assert.ok(calls[0].args.includes('ControlMaster=auto'));
+  assert.ok(calls[0].args.some(arg => typeof arg === 'string' && arg.startsWith('ControlPersist=')));
   assert.equal(remote.revision.bundle, 'revision');
 });
 test('remote distinguishes transport errors, stale inventories, and proxy timeouts without echoing command output', async () => {
@@ -79,7 +80,7 @@ test('remote transaction persists mode 600, refuses stale writers and mismatched
   const script = REMOTE.replace("root='/etc/weespy/account-sessions'", `root=${JSON.stringify(root)}`)
     .replace("legacy=['/etc/weespy/account-inventory/accounts-20261028.json','/etc/weespy/proxy-inventory/inventory-20261028.json']", `legacy=[${JSON.stringify(join(temp, 'missing-accounts'))},${JSON.stringify(join(temp, 'missing-proxies'))}]`)
     .replace('os.fchown(fd,0,0)', 'None').replace('os.chown(root,0,0)', 'None').replace('req=json.load(sys.stdin)', "def run_session_probe(payload): return {'failure':'session_rejected'} if payload['session']['cookies'][0]['value']=='REJECTED_SYNTHETIC' else {'cookies':payload['session']['cookies'],'scope':'vps_identity'}\nreq=json.load(sys.stdin)");
-  const call = data => spawnSync('/usr/bin/python3', ['-c', script], { input: JSON.stringify(data), encoding: 'utf8' });
+  const call = data => spawnSync('/usr/bin/python3', ['-c', script], { input: JSON.stringify(data), encoding: 'utf8', env: { ...process.env, WEESPY_SKIP_PREFLIGHT: '1' } });
   try {
     const initial = call({ op: 'load' }); assert.equal(initial.status, 0); const loaded = JSON.parse(initial.stdout);
     const reserved = call({ op: 'reserve', revision: loaded.revision, inventory: inventory() }); assert.equal(reserved.status, 0);

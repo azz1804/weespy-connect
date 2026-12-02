@@ -297,7 +297,13 @@ export class Operator {
             if (!this.closed && !this.busy && this.remote === remote) this.ipHealth.set(row.isp_ip, result);
           }
         }
-      } catch (error) { if (!this.closed && !this.busy && this.remote === remote) this.vps = { state: 'error', checkedAt: this.now(), message: safeError(error) }; }
+      } catch (error) {
+        // While a connect is in flight the SSH channel is busy by design; a
+        // transient monitor timeout would otherwise flash a red "VPS error"
+        // banner right in the middle of a working run.
+        if (this.closed || this.busy || this.remote !== remote) return;
+        this.vps = { state: 'error', checkedAt: this.now(), message: safeError(error) };
+      }
     })().finally(() => { this.healthJob = null; });
     return this.healthJob.then(() => this.snapshot());
   }

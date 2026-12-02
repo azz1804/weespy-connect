@@ -27,6 +27,12 @@ def job_public(job):
     allowed=('state','message','category','terminal','actions','promptId','ipVerified','verifiedAt','verificationScope','capturedAt','updatedAt','network','index')
     return {'jobId':job,**{k:s[k] for k in allowed if k in s}}
 
+def read_active():
+    try:
+        data=json.loads(read(JOBS+'/active.json') or b'{}')
+        return data if isinstance(data,dict) else {}
+    except (ValueError,TypeError): return {}
+
 def job_request(req):
     safe(JOBS);os.makedirs(JOBS,mode=0o700,exist_ok=True)
     fd=os.open(JOBS+'/.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
@@ -37,7 +43,7 @@ def job_request(req):
             require_revision(req['revision'])
             inv=json.loads(read(bundle));a=next((a for a in inv['accounts'] if a['network']==req.get('network') and a['index']==req.get('index')),None)
             if not a:raise ValueError('account')
-            active=json.loads(read(JOBS+'/active.json') or b'{}')
+            active=read_active()
             if active and running(CONTAINER):
                 previous=job_public(active['jobId'])
                 if previous.get('terminal'):
@@ -63,7 +69,9 @@ def job_request(req):
             row=dict(network=a['network'],index=a['index'],label=label,record=a['record'],isp_alias='isp'+str(a['index']).zfill(2),isp_ip=p['ip'],upstream=p)
             write(path+'/config.json',dict(revision=req['revision'],row=row))
             write(path+'/status.json',dict(state='checking',message='Préparation de Firefox sur le VPS…',terminal=False,actions=[],network=a['network'],index=a['index']))
-            args=['docker','run','--pull=never','-d','--rm','--name',CONTAINER,'--init','--cpus','1','--memory','3g','--shm-size','512m','--pids-limit','768','--read-only','--tmpfs','/tmp:rw,nosuid,size=256m','--cap-drop','ALL','--cap-add','SETUID','--cap-add','SETGID','--security-opt','no-new-privileges','--user','0:0','--log-driver','none','-p','127.0.0.1:16081:6080','-e','PYTHONPATH=/opt/operator/operator','-v',SOURCE+':/opt/operator:ro','-v',root+':'+root,'-v',path+':/job','-v',profile+':/profile','--entrypoint','/usr/bin/node',IMAGE,'/opt/operator/operator/vps/job.mjs']
+            # LC_ALL/LANG so Firefox renders accented login copy; /usr/bin/env node
+            # is tolerant of distros that only ship nodejs under that name.
+            args=['docker','run','--pull=never','-d','--rm','--name',CONTAINER,'--init','--cpus','1','--memory','3g','--shm-size','512m','--pids-limit','768','--read-only','--tmpfs','/tmp:rw,nosuid,size=256m','--cap-drop','ALL','--cap-add','SETUID','--cap-add','SETGID','--security-opt','no-new-privileges','--user','0:0','--log-driver','none','-p','127.0.0.1:16081:6080','-e','PYTHONPATH=/opt/operator/operator','-e','LC_ALL=C.UTF-8','-e','LANG=C.UTF-8','-v',SOURCE+':/opt/operator:ro','-v',root+':'+root,'-v',path+':/job','-v',profile+':/profile','--entrypoint','/usr/bin/env',IMAGE,'node','/opt/operator/operator/vps/job.mjs']
             # Persist the handle before dispatch, so an SSH timeout is recoverable.
             write(JOBS+'/active.json',dict(jobId=job,network=a['network'],index=a['index'],revision=req['revision']))
             launched=subprocess.run(args,capture_output=True,text=True,timeout=20)
@@ -71,7 +79,7 @@ def job_request(req):
                 if not running(CONTAINER): discard_job_config(path)
                 return {'failure':'engine_unavailable'}
             return job_public(job)
-        job=req.get('jobId');path=job_path(job);active=json.loads(read(JOBS+'/active.json') or b'{}')
+        job=req.get('jobId');path=job_path(job);active=read_active()
         if active.get('jobId')!=job:raise ValueError('job')
         if req['op']=='job_action':
             state=job_public(job);action=req.get('action')

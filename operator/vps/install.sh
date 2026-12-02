@@ -19,6 +19,9 @@ if ! docker image inspect weespy-radar-firefox:local >/dev/null 2>&1; then
 fi
 docker build --pull=false -t weespy-connect-firefox:v1 .
 install -d -m 755 /opt/weespy-connect-vps
+# Clear stale files (tar extract alone never drops removed ones). Keep the
+# directory itself so an existing bind mount or container reference stays valid.
+find /opt/weespy-connect-vps -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 cd "$source_dir"
 tar --exclude='__pycache__' --exclude='*.pyc' -cf - connect.mjs package.json operator | tar -xf - -C /opt/weespy-connect-vps
 chown -R root:root /opt/weespy-connect-vps

@@ -1,7 +1,20 @@
 import { commandRunner, OperatorError } from '../connect.mjs';
 import { sshTarget, legacyInventory, validateInventory, validateProxy, fail } from './model.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { EXISTING_READER } from './existing.mjs';
+
+// A dedicated, Weespy-only SSH control socket directory. Multiplexing lets
+// repeated polling (jobStatus every 1.5s) reuse a single TCP+auth handshake,
+// which otherwise trips the VPS MaxStartups limit and surfaces as exit 255.
+export const SSH_CACHE = join(homedir(), 'Library', 'Caches', 'WeespyConnect', 'ssh');
+let sshCacheReady = false;
+function ensureSshCache() {
+  if (sshCacheReady) return;
+  try { mkdirSync(SSH_CACHE, { recursive: true, mode: 0o700 }); } catch { /* best effort; ssh will fall back on its own error */ }
+  sshCacheReady = true;
+}
 
 // A single fixed program. All user data, including credentials, travels on stdin.
 // The lock serializes reservations and session writes across operator instances.
@@ -73,8 +86,19 @@ ${SESSION_VALIDATION}
 ${SESSION_CATALOG}
 ${EXISTING_READER}
 ${REMOTE_JOBS}
+# WEESPY_REMOTE_ENTRY
+def preflight_load():
+    # Surface install-time problems with distinct exit codes so the Mac dashboard
+    # can show an actionable message instead of a generic "SSH" error. Only runs
+    # on the first call of a session (op=='load'); later ops already have their
+    # own dedicated failure responses.
+    if not os.path.isfile('/opt/weespy-connect-vps/operator/vps/job.mjs'): sys.exit(70)
+    try:
+        if subprocess.run(['docker','version'],capture_output=True,timeout=5).returncode!=0: sys.exit(71)
+    except (OSError,subprocess.TimeoutExpired): sys.exit(71)
 req=json.load(sys.stdin)
 op=req.get('op')
+if op=='load' and not os.environ.get('WEESPY_SKIP_PREFLIGHT'): preflight_load()
 if op=='status':
     require_revision(req['revision'])
     print(json.dumps({'statuses':statuses(),'existing':existing_sessions()}))
@@ -152,23 +176,40 @@ export class Remote {
   constructor(target, run = commandRunner) { this.target = sshTarget(target); this.run = run; this.revision = null; }
   async call(request, signal) {
     const t = this.target;
-    // An unrelated, stalled shared SSH master must not freeze account operations.
-    const args = ['-T', '-o', 'ControlPath=none', '-o', 'ControlMaster=no', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2'];
+    ensureSshCache();
+    // A Weespy-only ControlPath keeps unrelated stalled masters from freezing us
+    // while letting polling (jobStatus every 1.5s, status tick, VNC) share one
+    // authenticated TCP connection. ControlPersist bounds idle lifetime.
+    const args = [
+      '-T',
+      '-o', `ControlPath=${SSH_CACHE}/wc-%C`,
+      '-o', 'ControlMaster=auto',
+      '-o', 'ControlPersist=60s',
+      '-o', 'BatchMode=yes',
+      '-o', 'StrictHostKeyChecking=yes',
+      '-o', 'ConnectTimeout=15',
+      '-o', 'ServerAliveInterval=10',
+      '-o', 'ServerAliveCountMax=2',
+    ];
     if (t.port) args.push('-p', String(t.port));
     if (t.identity) args.push('-i', t.identity);
     args.push('--', t.host, `sudo -n python3 -c ${quote(REMOTE)}`);
     let data;
     try {
-      const result = await this.run('ssh', args, { input: JSON.stringify(request), signal, timeout: request.op === 'save' ? 100_000 : 45_000, maxBytes: 2_000_000 });
+      // LinkedIn Voyager probe runs twice with an 8s gap plus docker cold-start;
+      // give save() comfortable headroom instead of racing the hard deadline.
+      const result = await this.run('ssh', args, { input: JSON.stringify(request), signal, timeout: request.op === 'save' ? 180_000 : 45_000, maxBytes: 2_000_000 });
       data = JSON.parse(result.stdout);
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
     } catch (cause) {
       if (signal?.aborted) signal.throwIfAborted();
       const messages = {
+        70: 'Le moteur Firefox n’est pas installé sur le VPS. Lance `sudo bash operator/vps/install.sh` depuis le dépôt sur le serveur.',
+        71: 'Docker est manquant ou l’utilisateur SSH n’a pas le droit de l’utiliser sur le VPS.',
         75: 'L’inventaire a changé sur le VPS. Recharge le serveur avant de continuer.',
         255: 'Connexion SSH impossible. Vérifie l’alias, la clé configurée et la clé d’hôte dans known_hosts.',
       };
-      const error = new OperatorError(messages[cause?.exitCode] || 'Le VPS n’a pas répondu correctement. Vérifie l’accès SSH, sudo sans mot de passe et Python 3.');
+      const error = new OperatorError(messages[cause?.exitCode] || 'Le VPS n’a pas répondu correctement. Vérifie sudo sans mot de passe et Python 3, puis la préparation du moteur Firefox.');
       error.category = 'vps';
       error.fatal = true;
       throw error;

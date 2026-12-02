@@ -21,7 +21,10 @@ const controls=setInterval(()=>{
 async function open(_target,row,signal,report){
   let id=0,closed=false;const requests=new Map();let readyResolve,readyReject;
   const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});
-  const child=spawn('/opt/radar-venv/bin/python',['-B','/opt/operator/operator/vps/browser_bridge.py'],{stdio:['pipe','pipe','ignore'],uid:1000,gid:1000,env:{PATH:'/usr/local/bin:/usr/bin:/bin',PYTHONPATH:'/opt/operator/operator/vps',HOME:'/tmp/desktop'}});
+  // UTF-8 locale is required so Firefox renders accented strings on login pages;
+  // without it `pageStep`'s French regexes (`se connecter`, `vérifier`,
+  // `s'identifier`) stop matching and the flow stalls at "human" with no cause.
+  const child=spawn('/opt/radar-venv/bin/python',['-B','/opt/operator/operator/vps/browser_bridge.py'],{stdio:['pipe','pipe','ignore'],uid:1000,gid:1000,env:{PATH:'/usr/local/bin:/usr/bin:/bin',PYTHONPATH:'/opt/operator/operator/vps',HOME:'/tmp/desktop',LC_ALL:'C.UTF-8',LANG:'C.UTF-8'}});
   const exited=new Promise(resolve=>{child.once('exit',resolve);child.once('error',resolve);});
   const rejectAll=()=>{const error=problem('Firefox sur le VPS ne répond plus.');readyReject(error);for(const item of requests.values())item.reject(error);requests.clear();};
   child.once('error',rejectAll);child.once('exit',rejectAll);child.stdin.on('error',rejectAll);
@@ -55,8 +58,13 @@ async function open(_target,row,signal,report){
     return {close,snapshot:()=>call('step'),submit:action=>call('step',{action}),cookies:()=>call('cookies'),restartLogin:()=>call('restart')};
   }catch(error){await close();throw error;}
 }
-const localProgram=REMOTE.replace('req=json.load(sys.stdin)',"def run_session_probe(payload):\n    import asyncio\n    from session_probe import probe\n    return asyncio.run(probe(payload))\nreq=json.load(sys.stdin)");
-const remote=new Remote({host:'localhost'},(_command,_args,options)=>commandRunner('/opt/radar-venv/bin/python',['-B','-c',localProgram],{...options,timeout:100000}));
+// Anchoring on a unique marker (`# WEESPY_REMOTE_ENTRY`) instead of a free-form
+// Python statement protects this patch against any later edit of remote.mjs
+// that would adjust whitespace around `req=json.load(sys.stdin)`.
+const ENTRY_MARKER='# WEESPY_REMOTE_ENTRY';
+if (!REMOTE.includes(ENTRY_MARKER)) throw new OperatorError('Point d’entrée du programme distant introuvable.');
+const localProgram=REMOTE.replace(ENTRY_MARKER,ENTRY_MARKER+"\ndef run_session_probe(payload):\n    import asyncio\n    from session_probe import probe\n    return asyncio.run(probe(payload))");
+const remote=new Remote({host:'localhost'},(_command,_args,options)=>commandRunner('/opt/radar-venv/bin/python',['-B','-c',localProgram],{...options,timeout:180000}));
 remote.revision=config.revision;
 try{
   publish({network:config.row.network,index:config.row.index});

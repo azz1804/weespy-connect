@@ -27,7 +27,7 @@ async function fixture() {
   let script = REMOTE.replace("root='/etc/weespy/account-sessions'", `root=${JSON.stringify(join(root, 'operator'))}`)
     .replace("legacy=['/etc/weespy/account-inventory/accounts-20261028.json','/etc/weespy/proxy-inventory/inventory-20261028.json']", `legacy=[${JSON.stringify(join(root,'no-accounts'))},${JSON.stringify(join(root,'no-proxies'))}]`);
   for (const [key,path] of Object.entries(sourcePaths)) script = script.replaceAll("'" + path + "'", JSON.stringify(paths[key]));
-  const read = () => { const p = spawnSync('/usr/bin/python3', ['-c', script], { input: '{"op":"load"}', encoding: 'utf8' }); assert.equal(p.status, 0, p.stderr); return JSON.parse(p.stdout).existing; };
+  const read = () => { const p = spawnSync('/usr/bin/python3', ['-c', script], { input: '{"op":"load"}', encoding: 'utf8', env: { ...process.env, WEESPY_SKIP_PREFLIGHT: '1' } }); assert.equal(p.status, 0, p.stderr); return JSON.parse(p.stdout).existing; };
   return { root, paths, read, async close() { await rm(root, { recursive: true, force: true }); } };
 }
 test('existing reader returns only metadata from X, LinkedIn and disabled Instagram sessions', async () => {
